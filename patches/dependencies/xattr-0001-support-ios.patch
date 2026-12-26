@@ -1,13 +1,13 @@
 diff --git a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -46,7 +46,7 @@ path = "tests/main.rs"
+@@ -54,7 +54,7 @@ path = "tests/main.rs"
  [dev-dependencies.tempfile]
  version = "3"
  
 -[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "hurd"))'.dependencies.rustix]
 +[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "ios", target_os = "hurd"))'.dependencies.rustix]
- version = "1.0.0"
+ version = "1.1.6"
  features = [
      "fs",
 diff --git a/src/sys/linux_macos.rs b/src/sys/linux_macos.rs

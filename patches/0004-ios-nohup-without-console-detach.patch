@@ -1,16 +1,16 @@
 diff --git a/src/uu/nohup/src/platform/unix.rs b/src/uu/nohup/src/platform/unix.rs
 --- a/src/uu/nohup/src/platform/unix.rs
 +++ b/src/uu/nohup/src/platform/unix.rs
-@@ -17,7 +17,7 @@ use crate::find_stdout;
+@@ -16,7 +16,7 @@ use crate::find_stdout;
  
- #[derive(Debug, ThisError)]
+ #[derive(Debug, thiserror::Error)]
  enum PlatformError {
 -    #[cfg(target_vendor = "apple")]
 +    #[cfg(all(target_vendor = "apple", not(target_os = "ios")))]
      #[error("{}", translate!("nohup-error-cannot-detach"))]
      CannotDetach,
  
-@@ -38,7 +38,7 @@ pub(crate) fn prepare() -> UResult<()> {
+@@ -37,7 +37,7 @@ pub(crate) fn prepare() -> UResult<()> {
  
      unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
  
@@ -19,7 +19,7 @@ diff --git a/src/uu/nohup/src/platform/unix.rs b/src/uu/nohup/src/platform/unix.
      if unsafe { !_vprocmgr_detach_from_console(0).is_null() } {
          return Err(PlatformError::CannotDetach.into());
      }
-@@ -86,7 +86,7 @@ fn replace_fds() -> UResult<()> {
+@@ -90,7 +90,7 @@ fn replace_fds() -> UResult<()> {
      Ok(())
  }
  
