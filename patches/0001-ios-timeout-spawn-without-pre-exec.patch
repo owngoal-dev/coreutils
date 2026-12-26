@@ -2,14 +2,14 @@ diff --git a/src/uu/timeout/src/platform/unix.rs b/src/uu/timeout/src/platform/u
 --- a/src/uu/timeout/src/platform/unix.rs
 +++ b/src/uu/timeout/src/platform/unix.rs
 @@ -6,6 +6,7 @@
- // spell-checker:ignore (ToDO) sigstr setpgid sigchld sigwait getpid TTIN TTOU
+ // spell-checker:ignore (ToDO) sigstr setpgid sigchld sigwait getpid TTIN TTOU rlimit setrlimit Dumpable
  
  use std::io;
 +#[cfg(not(target_vendor = "apple"))]
  use std::os::unix::process::CommandExt;
  use std::os::unix::process::ExitStatusExt;
  use std::process::Child;
-@@ -53,6 +54,16 @@
+@@ -53,6 +54,16 @@ pub(crate) fn prepare(
          let _ = setpgid(Pid::from_raw(0), Pid::from_raw(0));
      }
  
@@ -26,14 +26,14 @@ diff --git a/src/uu/timeout/src/platform/unix.rs b/src/uu/timeout/src/platform/u
      {
          #[cfg(target_os = "linux")]
          let death_sig = signal_from_raw(signal as i32);
-@@ -80,6 +91,10 @@
-                 Ok(())
+@@ -83,6 +94,10 @@ pub(crate) fn prepare(
              });
          }
-+    }
+     }
 +    #[cfg(target_vendor = "apple")]
 +    {
 +        let _ = (&cmd_builder, signal);
-     }
++    }
  
      install_sigchld();
+     timeout_signal_set().thread_block()?;

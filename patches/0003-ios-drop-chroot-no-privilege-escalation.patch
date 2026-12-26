@@ -1,7 +1,7 @@
 diff --git a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -335,7 +335,12 @@ feat_require_unix_core = [
+@@ -668,7 +668,12 @@ feat_require_unix_core = [
    "chgrp",
    "chmod",
    "chown",
