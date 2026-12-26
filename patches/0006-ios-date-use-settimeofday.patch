@@ -1,0 +1,45 @@
+diff --git a/src/uu/date/src/date.rs b/src/uu/date/src/date.rs
+--- a/src/uu/date/src/date.rs
++++ b/src/uu/date/src/date.rs
+@@ -2338,12 +2338,40 @@ fn set_system_datetime(_date: Zoned) -> UResult<()> {
+     Err(Box::new(DateError::SettingDateNotSupportedRedox))
+ }
+ 
++/// System call to set date (non-macOS Apple targets lack `clock_settime` in
++/// the SDK and rustix; use `settimeofday` instead).
++#[cfg(all(target_vendor = "apple", not(target_os = "macos")))]
++fn set_system_datetime(date: Zoned) -> UResult<()> {
++    let ts = date.timestamp();
++    let mut secs = ts.as_second();
++    let mut usecs = ts.subsec_nanosecond() / 1_000;
++    if usecs < 0 {
++        secs -= 1;
++        usecs += 1_000_000;
++    }
++    let tv = libc::timeval {
++        tv_sec: secs as libc::time_t,
++        tv_usec: usecs as libc::suseconds_t,
++    };
++
++    if unsafe { libc::settimeofday(&raw const tv, std::ptr::null()) } == 0 {
++        Ok(())
++    } else {
++        Err(std::io::Error::last_os_error()
++            .map_err_context(|| translate!("date-error-cannot-set-date")))
++    }
++}
++
+ /// System call to set date (unix).
+ /// See here for more:
+ /// `<https://doc.rust-lang.org/libc/i686-unknown-linux-gnu/libc/fn.clock_settime.html>`
+ /// `<https://linux.die.net/man/3/clock_settime>`
+ /// `<https://www.gnu.org/software/libc/manual/html_node/Time-Types.html>`
+-#[cfg(all(unix, not(target_os = "redox")))]
++#[cfg(all(
++    unix,
++    not(target_os = "redox"),
++    not(all(target_vendor = "apple", not(target_os = "macos")))
++))]
+ fn set_system_datetime(date: Zoned) -> UResult<()> {
+     use rustix::time::{ClockId, Timespec, clock_settime};
+ 
