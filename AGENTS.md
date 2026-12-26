@@ -184,6 +184,9 @@ and no bootstrap-path derivation; and it calls `fork()` nowhere.
   Timeout uses the same primitive with an explicit child mask, retaining its
   existing wait, signal-forwarding and process-group behavior. Its test must
   check elapsed time, not just the eventual 124 exit status.
+- `0006-ios-date-use-settimeofday.patch` — non-macOS Apple targets prohibit
+  `clock_settime` in the SDK and omit `rustix::time::clock_settime`; use
+  `libc::settimeofday` in `uu_date::set_system_datetime` instead.
 - `dependencies/xattr-0001-support-ios.patch` — the `xattr` crate's platform
   table lists macOS but not iOS, so it compiles its `unsupported` fallback and
   every call fails at runtime. That surfaces as `cp: setting attributes for
