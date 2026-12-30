@@ -106,6 +106,15 @@ def main():
         plain = work / "plain"
         plain.write_text("printf 'plain-script\\n'\n")
         plain.chmod(0o755)
+        shebang = work / "shebang"
+        shebang.write_text("#!/bin/sh\nprintf 'shebang:%s\\n' \"$1\"\n")
+        shebang.chmod(0o755)
+        shebang_arg = work / "shebang-arg"
+        shebang_arg.write_text("#!/bin/sh -e\nprintf 'shebang-arg:%s\\n' \"$1\"\n")
+        shebang_arg.chmod(0o755)
+        bad_shebang = work / "bad-shebang"
+        bad_shebang.write_text("#!/nonexistent-uutils-interp\nprintf 'never\\n'\n")
+        bad_shebang.chmod(0o755)
 
         def run(args, expected=0, **kwargs):
             result = subprocess.run([str(binary), *map(str, args)], cwd=work,
@@ -118,6 +127,11 @@ def main():
             run([utility, "./missing"], 127)
             run([utility, noexec], 126)
             assert run([utility, plain]) == b"plain-script\n"
+            assert run([utility, shebang, "ok"]) == b"shebang:ok\n"
+            assert run([utility, shebang_arg, "ok"]) == b"shebang-arg:ok\n"
+            run([utility, bad_shebang], 127)
+            path_env = dict(os.environ, PATH=f"{work}:{os.environ.get('PATH', '')}")
+            assert run([utility, "shebang", "via-path"], env=path_env) == b"shebang:via-path\n"
             for sig in (signal.SIGTERM, signal.SIGKILL):
                 run([utility, probe, "signal", sig], -sig)
             info = run([utility, probe, "inspect"]).decode().split()
@@ -209,6 +223,10 @@ def main():
         # This smoke check cannot require that host-dependent fallback.
         assert run(["uptime", "-s"]).strip()
         (work / "lines.txt").write_text("b\na\nc\n")
+        no_shell_env = {k: v for k, v in os.environ.items() if k != "SHELL"}
+        assert run(["split", "--filter=/usr/bin/tee", "-l", "1", "lines.txt"],
+                   env=no_shell_env) == b"b\na\nc\n"
+        assert run(["timeout", "2", shebang, "timed"]) == b"shebang:timed\n"
         probes = [
             ["env", "SPAWN_PROBE=1", "/bin/echo", "spawned"],
             ["nice", "-n", "5", "/bin/echo", "spawned"],

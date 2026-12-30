@@ -233,7 +233,7 @@ diff --git a/src/uucore/src/lib/features/process/apple.rs b/src/uucore/src/lib/f
 new file mode 100644
 --- /dev/null
 +++ b/src/uucore/src/lib/features/process/apple.rs
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,504 @@
 +// This file is part of the uutils coreutils package.
 +//
 +// For the full copyright and license information, please view the LICENSE
@@ -245,9 +245,10 @@ new file mode 100644
 +use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 +use nix::unistd::Pid;
 +use std::convert::Infallible;
-+use std::ffi::{CString, OsStr};
-+use std::io;
++use std::ffi::{CStr, CString, OsStr};
++use std::io::{self, Read};
 +use std::os::unix::ffi::OsStrExt;
++use std::os::unix::fs::MetadataExt;
 +use std::os::unix::process::ExitStatusExt;
 +use std::process::ExitStatus;
 +use std::ptr;
@@ -274,6 +275,147 @@ new file mode 100644
 +    } else {
 +        Err(io::Error::from_raw_os_error(code))
 +    }
++}
++
++enum ScriptLaunch {
++    Shebang(CString, Option<CString>),
++    Thompson,
++}
++
++fn bootstrap_posix_shell() -> &'static CStr {
++    // One arm64 binary backs both layouts. Probe /bin/sh first: on macOS it is
++    // the system shell, and on RootHide symredirect routes access() and
++    // posix_spawn() through libvrootapi to <jbroot>/bin/sh. On rootless /bin/sh
++    // does not exist, so the probe falls through to /var/jb/bin/sh.
++    for candidate in [c"/bin/sh", c"/var/jb/bin/sh"] {
++        if unsafe { libc::access(candidate.as_ptr(), libc::X_OK) } == 0 {
++            return candidate;
++        }
++    }
++    c"/bin/sh"
++}
++
++fn is_executable_file(path: &CStr) -> bool {
++    if unsafe { libc::access(path.as_ptr(), libc::X_OK) } != 0 {
++        return false;
++    }
++    std::fs::metadata(OsStr::from_bytes(path.to_bytes())).is_ok_and(|meta| meta.is_file())
++}
++
++fn resolve_executable_path(program: &CStr) -> Option<CString> {
++    let bytes = program.to_bytes();
++    if bytes.is_empty() {
++        return None;
++    }
++    if bytes.contains(&b'/') {
++        return is_executable_file(program).then(|| program.to_owned());
++    }
++    let path_env = std::env::var_os("PATH");
++    let search_path = path_env
++        .as_deref()
++        .map_or(b"/usr/bin:/bin:/var/jb/usr/bin:/var/jb/bin".as_slice(), OsStr::as_bytes);
++    for dir in search_path.split(|&byte| byte == b':') {
++        let mut candidate = Vec::with_capacity(dir.len() + bytes.len() + 2);
++        if dir.is_empty() {
++            candidate.extend_from_slice(b"./");
++        } else {
++            candidate.extend_from_slice(dir);
++            if !dir.ends_with(b"/") {
++                candidate.push(b'/');
++            }
++        }
++        candidate.extend_from_slice(bytes);
++        if let Ok(cstr) = CString::new(candidate) {
++            if is_executable_file(&cstr) {
++                return Some(cstr);
++            }
++        }
++    }
++    None
++}
++
++fn parse_shebang(header: &[u8], truncated: bool) -> Option<(CString, Option<CString>)> {
++    if !header.starts_with(b"#!") {
++        return None;
++    }
++    let end = match header.iter().position(|&byte| byte == b'\n') {
++        Some(newline) => newline,
++        None if !truncated => header.len(),
++        None => return None,
++    };
++    let line = header[2..end].trim_ascii();
++    let split = line
++        .iter()
++        .position(u8::is_ascii_whitespace)
++        .unwrap_or(line.len());
++    let interpreter = &line[..split];
++    if !interpreter.starts_with(b"/") {
++        return None;
++    }
++    let argument = line[split..].trim_ascii();
++    Some((
++        CString::new(interpreter).ok()?,
++        if argument.is_empty() {
++            None
++        } else {
++            Some(CString::new(argument).ok()?)
++        },
++    ))
++}
++
++fn is_thompson_script(header: &[u8]) -> bool {
++    if header.contains(&0) {
++        return false;
++    }
++    if header.len() >= 4 {
++        let magic = &header[..4];
++        if matches!(
++            magic,
++            b"\x7fELF"
++                | [0xcf, 0xfa, 0xed, 0xfe]
++                | [0xce, 0xfa, 0xed, 0xfe]
++                | [0xfe, 0xed, 0xfa, 0xcf]
++                | [0xfe, 0xed, 0xfa, 0xce]
++                | [0xca, 0xfe, 0xba, 0xbe]
++                | [0xbe, 0xba, 0xfe, 0xca]
++        ) {
++            return false;
++        }
++    }
++    true
++}
++
++fn inspect_script(path: &CStr) -> Option<ScriptLaunch> {
++    if unsafe { libc::access(path.as_ptr(), libc::X_OK) } != 0 {
++        return None;
++    }
++    let mut file = std::fs::File::open(OsStr::from_bytes(path.to_bytes())).ok()?;
++    let metadata = file.metadata().ok()?;
++    if !metadata.is_file() {
++        return None;
++    }
++    if metadata.mode() & u32::from(libc::S_ISUID | libc::S_ISGID) != 0 {
++        return None;
++    }
++    let mut buf = [0u8; 256];
++    let mut len = 0;
++    while len < buf.len() {
++        match file.read(&mut buf[len..]) {
++            Ok(0) => break,
++            Ok(read) => len += read,
++            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
++            Err(_) => return None,
++        }
++    }
++    let header = &buf[..len];
++    if header.starts_with(b"#!") {
++        return parse_shebang(header, len == buf.len())
++            .map(|(interpreter, argument)| ScriptLaunch::Shebang(interpreter, argument));
++    }
++    if is_thompson_script(header) {
++        return Some(ScriptLaunch::Thompson);
++    }
++    None
 +}
 +
 +/// A child owned by the native spawn path. Cache its terminal status so a
@@ -352,16 +494,68 @@ new file mode 100644
 +            libc::posix_spawnattr_setflags(&mut attr, libc::POSIX_SPAWN_SETSIGMASK as _)
 +        })?;
 +        // No SETEXEC, pre-exec callback, credential change, or fork fallback.
-+        spawn_result(unsafe {
++        let envp = unsafe { *libc::_NSGetEnviron() };
++        let code = unsafe {
 +            libc::posix_spawnp(
 +                &mut pid,
 +                program.as_ptr(),
 +                ptr::null(),
 +                &attr,
 +                pointers.as_ptr(),
-+                *libc::_NSGetEnviron(),
++                envp,
 +            )
-+        })
++        };
++        // On iOS, posix_spawn can return EPERM for executable shebang scripts;
++        // on RootHide, vroot_posix_spawnp only translates the script path while
++        // the kernel tries to open an unprefixed interpreter like #!/bin/sh on
++        // the real rootfs and returns ENOENT; on rootless, Darwin's internal
++        // ENOEXEC -> /bin/sh fallback turns a shebang-less Thompson script into
++        // ENOENT because /bin/sh does not exist. Retry via posix_spawn after a
++        // bounded inspection without bypassing execute bits or set-ID checks.
++        if matches!(code, libc::EPERM | libc::ENOENT | libc::ENOEXEC) {
++            if let Some(resolved) = resolve_executable_path(&program) {
++                if let Some(launch) = inspect_script(&resolved) {
++                    let retry = match launch {
++                        ScriptLaunch::Shebang(interpreter, argument) => {
++                            Some((interpreter, argument))
++                        }
++                        ScriptLaunch::Thompson => {
++                            let shell = bootstrap_posix_shell();
++                            if code == libc::ENOEXEC
++                                || (code == libc::ENOENT && shell != c"/bin/sh")
++                            {
++                                Some((shell.to_owned(), None))
++                            } else {
++                                None
++                            }
++                        }
++                    };
++                    if let Some((interpreter, argument)) = retry {
++                        let mut argv2 = Vec::with_capacity(argv.len() + 3);
++                        argv2.push(interpreter.as_ptr().cast_mut());
++                        if let Some(argument) = &argument {
++                            argv2.push(argument.as_ptr().cast_mut());
++                        }
++                        argv2.push(resolved.as_ptr().cast_mut());
++                        for arg in argv.iter().skip(1) {
++                            argv2.push(arg.as_ptr().cast_mut());
++                        }
++                        argv2.push(ptr::null_mut());
++                        return spawn_result(unsafe {
++                            libc::posix_spawn(
++                                &mut pid,
++                                interpreter.as_ptr(),
++                                ptr::null(),
++                                &attr,
++                                argv2.as_ptr(),
++                                envp,
++                            )
++                        });
++                    }
++                }
++            }
++        }
++        spawn_result(code)
 +    })();
 +    unsafe { libc::posix_spawnattr_destroy(&mut attr) };
 +    spawned?;
@@ -474,6 +668,75 @@ new file mode 100644
 +        }
 +    })();
 +    result.unwrap_err()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::fs::PermissionsExt;
++
++    #[test]
++    fn parse_shebang_handles_valid_and_invalid_headers() {
++        assert_eq!(
++            parse_shebang(b"#!/bin/sh\necho hi\n", false),
++            Some((CString::new("/bin/sh").unwrap(), None))
++        );
++        assert_eq!(
++            parse_shebang(b"#! /usr/bin/env python3\r\nprint(1)\n", false),
++            Some((
++                CString::new("/usr/bin/env").unwrap(),
++                Some(CString::new("python3").unwrap())
++            ))
++        );
++        assert_eq!(
++            parse_shebang(b"#!/bin/sh", false),
++            Some((CString::new("/bin/sh").unwrap(), None))
++        );
++        assert_eq!(parse_shebang(b"#!/bin/sh", true), None);
++        assert_eq!(parse_shebang(b"#!relative/sh\n", false), None);
++        assert_eq!(parse_shebang(b"#!\n", false), None);
++        assert_eq!(parse_shebang(b"echo hi\n", false), None);
++    }
++
++    #[test]
++    fn thompson_detection_rejects_binaries() {
++        assert!(is_thompson_script(b"printf 'ok\\n'\n"));
++        assert!(is_thompson_script(b""));
++        assert!(!is_thompson_script(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00]));
++        assert!(!is_thompson_script(b"\x7fELF\x02\x01\x01\x00"));
++        assert!(!is_thompson_script(b"abc\0def"));
++    }
++
++    #[test]
++    fn inspect_script_enforces_execute_bit_and_classifies_payloads() {
++        let dir = tempfile::tempdir().unwrap();
++        let shebang = dir.path().join("shebang.sh");
++        std::fs::write(&shebang, b"#!/bin/sh -e\necho ok\n").unwrap();
++        let shebang_c = CString::new(shebang.as_os_str().as_bytes()).unwrap();
++        assert!(inspect_script(&shebang_c).is_none());
++
++        std::fs::set_permissions(&shebang, std::fs::Permissions::from_mode(0o755)).unwrap();
++        assert!(matches!(
++            inspect_script(&shebang_c),
++            Some(ScriptLaunch::Shebang(ref interp, Some(ref arg)))
++                if interp.as_bytes() == b"/bin/sh" && arg.as_bytes() == b"-e"
++        ));
++
++        let plain = dir.path().join("plain.sh");
++        std::fs::write(&plain, b"echo ok\n").unwrap();
++        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).unwrap();
++        let plain_c = CString::new(plain.as_os_str().as_bytes()).unwrap();
++        assert!(matches!(
++            inspect_script(&plain_c),
++            Some(ScriptLaunch::Thompson)
++        ));
++
++        let binary = dir.path().join("macho");
++        std::fs::write(&binary, [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]).unwrap();
++        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
++        let binary_c = CString::new(binary.as_os_str().as_bytes()).unwrap();
++        assert!(inspect_script(&binary_c).is_none());
++    }
 +}
 diff --git a/src/uucore/src/lib/features/process/mod.rs b/src/uucore/src/lib/features/process/mod.rs
 --- a/src/uucore/src/lib/features/process/mod.rs

@@ -207,11 +207,16 @@ fi
 # stashes the GNU binaries before the takeover; postrm copies them back the
 # moment dpkg deletes ours, because dpkg needs rm in PATH and rm is one of the
 # files it just deleted. The stash lives outside this package's file list on
-# purpose, so dpkg does not remove it first. @PREFIX@ is all that is
-# substituted.
+# purpose, so dpkg does not remove it first. Rewrite both line 1's interpreter
+# and @PREFIX@ to match the target bootstrap layout.
 for script in preinst postrm; do
-    sed -e "s|@PREFIX@|$install_prefix|g" "$repository_root/packaging/DEBIAN/$script" >"$debian/$script"
+    sed -e "1s|^#!/bin/sh$|#!$install_prefix/bin/sh|" \
+        -e "s|@PREFIX@|$install_prefix|g" "$repository_root/packaging/DEBIAN/$script" >"$debian/$script"
     chmod 0755 "$debian/$script"
+    head -n1 "$debian/$script" | grep -qxF "#!$install_prefix/bin/sh" || {
+        echo "error: $script interpreter does not match package layout" >&2
+        exit 65
+    }
     if grep -q '@[A-Z_]*@' "$debian/$script"; then
         echo "error: $script still holds an unsubstituted placeholder" >&2
         exit 65
