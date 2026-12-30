@@ -59,6 +59,9 @@ backs both packages.
   into `usr/libexec/uutils/gnu-backup`, deliberately outside this package's file
   list so dpkg will not delete it, and `postrm` copies them back the moment dpkg
   deletes ours. Without that pair the package installs and cannot be removed.
+  `package-deb.sh` rewrites line 1 of `preinst`, `postrm`, and `getent` to
+  `#!${install_prefix}/bin/sh` (`#!/var/jb/bin/sh` on rootless, `#!/bin/sh` on
+  RootHide) and gates each script's first line before building the `.deb`.
 - **Do not silently drop something the GNU package provided.** It carried
   Procursus' `getent`, which is not a uutils utility and which `zsh`, `bash`,
   `fish` and `ex-vi` look up; `packaging/getent.sh` stands in for it. It also
@@ -183,10 +186,20 @@ and no bootstrap-path derivation; and it calls `fork()` nowhere.
   nice/nohup's CommandExt::exec with the shared ordinary posix_spawnp path.
   Timeout uses the same primitive with an explicit child mask, retaining its
   existing wait, signal-forwarding and process-group behavior. Its test must
-  check elapsed time, not just the eventual 124 exit status.
+  check elapsed time, not just the eventual 124 exit status. When `posix_spawnp`
+  fails with `EPERM`, `ENOENT`, or `ENOEXEC`, the Apple spawn helper performs a
+  bounded script inspection (requiring execute permission and rejecting set-ID
+  files) and retries via `posix_spawn` for `#!` shebang scripts (recovering
+  RootHide's kernel `ENOENT` on unprefixed interpreters like `#!/bin/sh` and
+  iOS `EPERM`) or shebang-less Thompson scripts (probing `/bin/sh` first so
+  RootHide uses `libvrootapi`, then `/var/jb/bin/sh` for rootless).
 - `0006-ios-date-use-settimeofday.patch` — non-macOS Apple targets prohibit
   `clock_settime` in the SDK and omit `rustix::time::clock_settime`; use
   `libc::settimeofday` in `uu_date::set_system_datetime` instead.
+- `0007-ios-split-filter-bootstrap-shell.patch` — when `SHELL` is unset,
+  `split --filter` probes `/bin/sh` (`X_OK`, reaching `<jbroot>/bin/sh` via
+  `libvrootapi` on RootHide and system `/bin/sh` on macOS) then `/var/jb/bin/sh`
+  (rootless) instead of hardcoding `/bin/sh`.
 - `dependencies/xattr-0001-support-ios.patch` — the `xattr` crate's platform
   table lists macOS but not iOS, so it compiles its `unsupported` fallback and
   every call fails at runtime. That surfaces as `cp: setting attributes for

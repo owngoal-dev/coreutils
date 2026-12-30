@@ -1,0 +1,53 @@
+diff --git a/src/uu/split/src/platform/unix.rs b/src/uu/split/src/platform/unix.rs
+--- a/src/uu/split/src/platform/unix.rs
++++ b/src/uu/split/src/platform/unix.rs
+@@ -78,6 +78,29 @@ impl Drop for WithEnvVarSet {
+         }
+     }
+ }
++fn default_filter_shell() -> &'static str {
++    #[cfg(target_vendor = "apple")]
++    {
++        unsafe extern "C" {
++            fn access(path: *const std::ffi::c_char, amode: std::ffi::c_int) -> std::ffi::c_int;
++        }
++        const X_OK: std::ffi::c_int = 1;
++        // Probe /bin/sh first: on macOS it is the system shell, and on RootHide
++        // symredirect routes access() through libvrootapi to <jbroot>/bin/sh.
++        // On rootless /bin/sh does not exist, so fall through to /var/jb/bin/sh.
++        for (path, c_path) in [
++            ("/bin/sh", c"/bin/sh"),
++            ("/var/jb/bin/sh", c"/var/jb/bin/sh"),
++        ] {
++            // SAFETY: c_path is a static NUL-terminated string.
++            if unsafe { access(c_path.as_ptr(), X_OK) } == 0 {
++                return path;
++            }
++        }
++    }
++    "/bin/sh"
++}
++
+ impl FilterWriter {
+     /// Create a new filter running a command with $FILE pointing at the output name
+     ///
+@@ -89,12 +112,13 @@ impl FilterWriter {
+         // set $FILE, save previous value (if there was one)
+         let _with_env_var_set = WithEnvVarSet::new("FILE", filepath);
+ 
+-        let shell_process =
+-            Command::new(env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned()))
+-                .arg("-c")
+-                .arg(command)
+-                .stdin(Stdio::piped())
+-                .spawn()?;
++        let shell_process = Command::new(
++            env::var("SHELL").unwrap_or_else(|_| default_filter_shell().to_owned()),
++        )
++        .arg("-c")
++        .arg(command)
++        .stdin(Stdio::piped())
++        .spawn()?;
+ 
+         Ok(Self { shell_process })
+     }
