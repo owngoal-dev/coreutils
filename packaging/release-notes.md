@@ -68,7 +68,7 @@ utilities retain their official import rewriting and verified signing.
 Maintainer scripts (`preinst`, `postrm`) and `getent` now rewrite and verify
 their interpreter shebang per bootstrap layout (`#!/var/jb/bin/sh` on rootless,
 `#!/bin/sh` on RootHide). Apple process spawning retries executable shebang and
-shebang-less scripts safely via `posix_spawn`, and `split --filter` probes the
-bootstrap POSIX shell when `SHELL` is unset.
-RootHide device validation is pending; a successful build is not a claim that
-all interactive runtime paths have been tested.
+shebang-less scripts safely via `posix_spawn`, `split --filter` probes the
+bootstrap POSIX shell when `SHELL` is unset, and `usr/bin/more` is excluded
+from symlinks (`coreutils more` remains available) to avoid colliding with
+Procursus `less`.
